@@ -20,7 +20,11 @@ function lighten(hex, amount) {
 const YEAR_OPACITY = 0.45;
 
 // A finished month is shrunk to this fraction of the canvas in the year view.
-const MONTH_SWATCH_SCALE = 0.75;
+const MONTH_SWATCH_SCALE = 0.125;
+
+// How far a finished month may be tilted in the year view, either way, in
+// degrees.
+const MONTH_TILT = 30;
 
 // In the year view, the finished days of the month being drawn have this
 // opacity. The current day is always fully solid.
@@ -679,7 +683,9 @@ async function makeMonthSwatch(year, month, width, height) {
     Math.round(full.width * MONTH_SWATCH_SCALE),
     Math.round(height * MONTH_SWATCH_SCALE),
   );
-  small.getContext("2d").drawImage(full, 0, 0, small.width, small.height);
+  const smallCtx = small.getContext("2d");
+  smallCtx.imageSmoothingQuality = "high"; // keeps the tiny month crisp
+  smallCtx.drawImage(full, 0, 0, small.width, small.height);
   freeCanvas(full);
   return small;
 }
@@ -694,11 +700,19 @@ async function monthSwatch(year, month, width, height) {
   return image;
 }
 
+// Where a finished month lies in the year view: the middle of its swatch and
+// its tilt. Seeded by the month, so it lies in the same place every time.
+// The swatch keeps clear of the edges even when tilted.
 function monthSwatchSpot(year, month, width, height) {
   const random = mulberry32(year * 100 + month + 5000000);
   const w = Math.round((width + SEAM_OVERFLOW) * MONTH_SWATCH_SCALE);
   const h = Math.round(height * MONTH_SWATCH_SCALE);
-  return { x: random() * (width - w), y: random() * (height - h) };
+  const reach = Math.hypot(w, h) / 2;
+  return {
+    x: reach + random() * (width - 2 * reach),
+    y: reach + random() * (height - 2 * reach),
+    tilt: (random() * 2 - 1) * MONTH_TILT * (Math.PI / 180),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -787,7 +801,11 @@ function makeMonthsBackground(width, height, whenDone) {
         if (!stillWanted()) return;
         const image = await monthSwatch(t.year, month, width, height);
         const spot = monthSwatchSpot(t.year, month, width, height);
-        ctx.drawImage(image, spot.x, spot.y);
+        ctx.save();
+        ctx.translate(spot.x, spot.y);
+        ctx.rotate(spot.tilt);
+        ctx.drawImage(image, -image.width / 2, -image.height / 2);
+        ctx.restore();
         letGo(image);
       }
       ctx.globalAlpha = 1;
@@ -852,8 +870,8 @@ function startClock(canvas, time) {
   }
 
   if (menu) {
-    document.getElementById("psychosis").onclick = () => show("month");
-    document.getElementById("schizophrenia").onclick = () => show("year");
+    document.getElementById("month").onclick = () => show("month");
+    document.getElementById("year").onclick = () => show("year");
     back.onclick = () => show(null);
   }
 
