@@ -98,8 +98,15 @@ function inkBlob(cx, cy, radius, random) {
 // Draws one ink spot that was already built. Leave this alone
 // unless you want a different kind of outline.
 function drawInkBlob(ctx, points) {
-  const n = points.length;
   ctx.beginPath();
+  traceInkBlob(ctx, points);
+  ctx.fill();
+}
+
+// The outline of one ink spot, added to the shape being built (without
+// filling it), so many spots can be filled at once.
+function traceInkBlob(ctx, points) {
+  const n = points.length;
   ctx.moveTo(points[0].x, points[0].y);
   for (let i = 0; i < n; i++) {
     const p0 = points[(i - 1 + n) % n];
@@ -116,7 +123,6 @@ function drawInkBlob(ctx, points) {
     );
   }
   ctx.closePath();
-  ctx.fill();
 }
 
 // Steps from the previous point to the next one.
@@ -165,75 +171,148 @@ function grow(positions, x0, y0, size, count, radius, random) {
   }
 }
 
-// One layer is a chain of blocks. Each block is a square full of ink spots.
-// The blocks come from the layer's seed, so reloading the page shows the same
-// picture.
+// A finished day is shrunk to this fraction of the canvas (0.25 = 25%).
+const SWATCH_SCALE = 0.25;
+
+// The month view keeps the swatches of this many finished days, counting back
+// from today. It slides forward day by day, so the canvas never empties when
+// a new month starts.
+const MONTH_VIEW_DAYS = 31;
+
+// ---------------------------------------------------------------------------
+// How a day is built
 //
-// To save work, each block is built only once and remembered until the seed
-// changes. Every block is built full right away. While a block is the newest
-// one, only its first step(t) spots are drawn. That gives exactly the same
-// spots as building it bit by bit, because the random numbers come out in the
-// same order.
-function makeLayer(options, width, height) {
-  const min = options.padding;
-  const maxX = Math.max(min, width - options.size - options.padding);
-  const maxY = Math.max(min, height - options.size - options.padding);
-  const distance = options.size * 0.75;
+// A second is one ink spot (the original spot shape).
+// A minute is one blob: the 60 spots of that minute, grown inside a square.
+// An hour is 60 minute blobs, laid out in one of three formations:
+//   "blob"    the minute blobs pile up into one big blob,
+//   "arm"     they follow each other in a long, randomly bending line,
+//   "splatter" they are flung around at random.
+// Half of the big blobs and arms start at the seam, the right edge of the
+// canvas, where it meets the mirrored second screen. The others, and all
+// splatters, start somewhere random.
+//
+// Everything comes from seeds made of the date, so a day always redraws the
+// same.
 
-  let seed = null;
-  let random = null;
-  let blocks = [];
+// The size of the square one minute blob grows in.
+const MINUTE_SIZE = 32;
 
-  return {
-    options,
+// How far a minute blob stays from the top, bottom and left edge of the
+// canvas. On the right (the seam) blobs may run off the edge, so the ink joins
+// the other screen.
+const EDGE_PADDING = 10;
 
-    // The blocks at time t. Builds the ones that are missing.
-    blocksAt(t) {
-      const nextSeed = options.seed(t);
-      if (nextSeed !== seed) {
-        seed = nextSeed;
-        random = mulberry32(seed);
-        blocks = [];
-      }
-      const count = options.count(t);
-      while (blocks.length < count) {
-        const at = blocks.length
-          ? nextPoint(
-              blocks[blocks.length - 1],
-              min,
-              min,
-              maxX,
-              maxY,
-              distance,
-              random,
-            )
-          : { x: maxX, y: min + random() * (maxY - min), angle: -Math.PI / 2 };
-        const positions = [
-          {
-            x: at.x + options.size / 2,
-            y: at.y + options.size / 2,
-            angle: -Math.PI / 2,
-          },
-        ];
-        grow(
-          positions,
-          at.x,
-          at.y,
-          options.size,
-          options.full,
-          options.radius,
-          random,
-        );
-        blocks.push({ x: at.x, y: at.y, angle: at.angle, positions });
-      }
-      return blocks.slice(0, count);
-    },
+// The three formations an hour can take, and how often each is picked.
+// Here each one is equally likely.
+const FORMATIONS = ["blob", "arm", "splatter"];
 
-    // Which seed the blocks of time t come from.
-    seedAt(t) {
-      return options.seed(t);
-    },
+// The chance that a big blob or an arm starts at the seam. 0.5 is half.
+const FROM_SEAM = 0.5;
+
+// The seed of one hour of one day.
+function hourSeed(year, dayOfYear, hour) {
+  return year * 100000 + dayOfYear * 100 + hour;
+}
+
+// Where the 60 minute blobs of one hour go: a list of square corners.
+// Builds them once and remembers the last few hours asked for.
+const hourCache = new Map();
+function hourPlan(year, dayOfYear, hour, width, height) {
+  const key = `${year}-${dayOfYear}-${hour}-${width}x${height}`;
+  if (hourCache.has(key)) return hourCache.get(key);
+
+  const random = mulberry32(hourSeed(year, dayOfYear, hour));
+  const half = MINUTE_SIZE / 2;
+  // Where the middle of a minute blob may be.
+  const minX = half + EDGE_PADDING;
+  const maxX = width - MINUTE_SIZE * 0.05; // past the seam a little
+  const minY = half + EDGE_PADDING;
+  const maxY = height - half - EDGE_PADDING;
+  // Folds a point that went outside back in, like a bounce.
+  const fold = (v, lo, hi) => (v < lo ? Math.min(hi, 2 * lo - v) : v > hi ? Math.max(lo, 2 * hi - v) : v);
+
+  const formation = FORMATIONS[Math.floor(random() * FORMATIONS.length)];
+  const fromSeam = formation !== "splatter" && random() < FROM_SEAM;
+  const start = {
+    x: fromSeam ? maxX : minX + random() * (maxX - minX),
+    y: minY + random() * (maxY - minY),
   };
+
+  const centers = [];
+  if (formation === "blob") {
+    // Each new minute lands somewhere near the middle. The pile grows wider
+    // as the hour goes on. 0.22 is how loose the pile is.
+    for (let m = 0; m < 60; m++) {
+      const angle = random() * Math.PI * 2;
+      const distance = MINUTE_SIZE * 0.22 * Math.sqrt(m) * Math.sqrt(random());
+      centers.push({
+        x: fold(start.x + Math.cos(angle) * distance, minX, maxX),
+        y: fold(start.y + Math.sin(angle) * distance, minY, maxY),
+      });
+    }
+  } else if (formation === "arm") {
+    // Each minute steps on from the last one. The line wobbles and slowly
+    // bends one way (the curl). From the seam it first heads away from it.
+    let angle = fromSeam ? Math.PI + (random() - 0.5) * 1.2 : random() * Math.PI * 2;
+    const curl = (random() - 0.5) * 0.08;
+    const step = MINUTE_SIZE * 0.22;
+    let { x, y } = start;
+    for (let m = 0; m < 60; m++) {
+      centers.push({ x, y });
+      angle += (random() - 0.5) * 0.6 + curl;
+      x += Math.cos(angle) * step;
+      y += Math.sin(angle) * step;
+      if (x < minX || x > maxX) angle = Math.PI - angle;
+      if (y < minY || y > maxY) angle = -angle;
+      x = fold(x, minX, maxX);
+      y = fold(y, minY, maxY);
+    }
+  } else {
+    // Splatter: minutes flung anywhere within 3 blob sizes of the start.
+    for (let m = 0; m < 60; m++) {
+      const angle = random() * Math.PI * 2;
+      const distance = MINUTE_SIZE * 3 * Math.sqrt(random());
+      centers.push({
+        x: fold(start.x + Math.cos(angle) * distance, minX, maxX),
+        y: fold(start.y + Math.sin(angle) * distance, minY, maxY),
+      });
+    }
+  }
+
+  const plan = {
+    formation,
+    fromSeam,
+    corners: centers.map((c) => ({ x: c.x - half, y: c.y - half })),
+  };
+  hourCache.set(key, plan);
+  if (hourCache.size > 30) hourCache.delete(hourCache.keys().next().value);
+  return plan;
+}
+
+// The 60 spots (seconds) of one minute blob, grown inside its square like in
+// the original. The first point is only the starting place. It is not drawn,
+// so spot number s (1 to 60) is second s - 1.
+function minuteSpots(year, dayOfYear, hour, minute, width, height) {
+  const corner = hourPlan(year, dayOfYear, hour, width, height).corners[minute];
+  const random = mulberry32(hourSeed(year, dayOfYear, hour) * 61 + minute + 1);
+  const positions = [
+    {
+      x: corner.x + MINUTE_SIZE / 2,
+      y: corner.y + MINUTE_SIZE / 2,
+      angle: -Math.PI / 2,
+    },
+  ];
+  grow(
+    positions,
+    corner.x,
+    corner.y,
+    MINUTE_SIZE,
+    61,
+    [MINUTE_SIZE * 0.15, MINUTE_SIZE * 0.025],
+    random,
+  );
+  return positions;
 }
 
 // Draws the spots of one block, from spot `from` up to (not including) `to`.
@@ -246,63 +325,30 @@ function drawSpots(ctx, positions, color, from, to) {
   }
 }
 
-// Draws the newest block of a layer: only step(t) spots of it.
-// When live, the block is lighter and its newest spot is lighter still.
-function drawNewestBlock(ctx, layer, block, t, b, live) {
-  const color = layer.options.color(t, b);
-  const step = Math.min(layer.options.step(t), block.positions.length);
-  if (!live) {
-    drawSpots(ctx, block.positions, color, 1, step);
-    return;
+// Draws whole finished minutes, from minute-of-the-day `from` up to (not
+// including) `to`. All spots of a minute share one colour, so they go into one
+// shape and are filled once per minute. That is much faster than filling every
+// spot by itself, and looks the same.
+// rough = true draws the spot outlines with straight lines instead of curves.
+// Use it only for pictures that get shrunk, where nobody can see the
+// difference; it is more than twice as fast.
+function drawMinutes(ctx, year, dayOfYear, color, from, to, width, height, rough) {
+  ctx.fillStyle = color;
+  for (let m = from; m < to; m++) {
+    const spots = minuteSpots(year, dayOfYear, Math.floor(m / 60), m % 60, width, height);
+    ctx.beginPath();
+    for (let i = 1; i < spots.length; i++) {
+      const points = spots[i].blob;
+      if (!rough) {
+        traceInkBlob(ctx, points);
+        continue;
+      }
+      ctx.moveTo(points[0].x, points[0].y);
+      for (const p of points) ctx.lineTo(p.x, p.y);
+      ctx.closePath();
+    }
+    ctx.fill();
   }
-  drawSpots(ctx, block.positions, lighten(color, 0.4), 1, step - 1);
-  drawSpots(ctx, block.positions, lighten(color, 0.75), step - 1, step);
-}
-
-// A finished day is shrunk to this fraction of the canvas (0.25 = 25%).
-const SWATCH_SCALE = 0.25;
-
-// The month view keeps the swatches of this many finished days, counting back
-// from today. It slides forward day by day, so the canvas never empties when
-// a new month starts.
-const MONTH_VIEW_DAYS = 31;
-
-// The two layers that make up one day's picture.
-function makeDayLayers(width, height) {
-  const blockSize = 100;
-  const shared = {
-    size: blockSize,
-    padding: 10,
-    radius: [blockSize * 0.15, blockSize * 0.025],
-    full: 60,
-  };
-
-  return [
-    // Minutes of this hour.
-    makeLayer(
-      {
-        ...shared,
-        seed: (t) => t.year * 100000 + t.dayOfYear * 100 + t.hour,
-        count: (t) => t.minute + 1,
-        step: (t) => t.second + 1,
-        color: (t) => colorForDay(t),
-      },
-      width,
-      height,
-    ),
-    // Hours of this day.
-    makeLayer(
-      {
-        ...shared,
-        seed: (t) => t.year * 1000 + t.dayOfYear,
-        count: (t) => t.hour + 1,
-        step: (t) => t.minute + 1,
-        color: (t) => colorForDay(t),
-      },
-      width,
-      height,
-    ),
-  ];
 }
 
 function makeCanvas(width, height) {
@@ -320,38 +366,47 @@ function freeCanvas(canvas) {
 }
 
 // Draws today, live, every second.
-// The finished blocks of each layer are drawn once into their own picture and
-// kept. Every second only that picture and the newest block are drawn, instead
-// of every spot of the day.
+// The finished minutes of today are drawn once into their own picture and
+// kept. Every second only that picture and the minute blob being drawn now
+// are drawn. The blob being drawn is lighter (still wet), and its newest spot
+// (this second) lighter still.
 function makeTodayPainter(width, height) {
-  const parts = makeDayLayers(width, height).map((layer) => ({
-    layer,
-    done: makeCanvas(width, height), // the finished blocks
-    seed: null, // which seed `done` was drawn from
-    drawn: 0, // how many finished blocks are in `done`
-  }));
+  const done = makeCanvas(width, height);
+  const doneCtx = done.getContext("2d");
+  let day = null; // which day `done` belongs to
+  let drawn = 0; // how many minutes of the day are in `done`
+  let current = null; // the minute blob being drawn now
 
   return function (ctx, t, live) {
-    for (const part of parts) {
-      const { layer } = part;
-      const blocks = layer.blocksAt(t);
-      const finished = blocks.length - 1;
-      const doneCtx = part.done.getContext("2d");
+    const key = `${t.year}-${t.dayOfYear}`;
+    const minuteOfDay = t.hour * 60 + t.minute;
+    const color = colorForDay(t);
 
-      if (part.seed !== layer.seedAt(t) || part.drawn > finished) {
-        doneCtx.clearRect(0, 0, width, height);
-        part.seed = layer.seedAt(t);
-        part.drawn = 0;
-      }
-      for (; part.drawn < finished; part.drawn++) {
-        const block = blocks[part.drawn];
-        const color = layer.options.color(t, part.drawn);
-        drawSpots(doneCtx, block.positions, color, 1, block.positions.length);
-      }
-
-      ctx.drawImage(part.done, 0, 0);
-      drawNewestBlock(ctx, layer, blocks[finished], t, finished, live);
+    if (key !== day || drawn > minuteOfDay) {
+      doneCtx.clearRect(0, 0, width, height);
+      day = key;
+      drawn = 0;
     }
+    if (drawn < minuteOfDay) {
+      drawMinutes(doneCtx, t.year, t.dayOfYear, color, drawn, minuteOfDay, width, height, false);
+      drawn = minuteOfDay;
+    }
+    ctx.drawImage(done, 0, 0);
+
+    const currentKey = `${key}-${minuteOfDay}`;
+    if (!current || current.key !== currentKey) {
+      current = {
+        key: currentKey,
+        spots: minuteSpots(t.year, t.dayOfYear, t.hour, t.minute, width, height),
+      };
+    }
+    const newest = t.second + 1;
+    if (!live) {
+      drawSpots(ctx, current.spots, color, 1, newest + 1);
+      return;
+    }
+    drawSpots(ctx, current.spots, lighten(color, 0.4), 1, newest);
+    drawSpots(ctx, current.spots, lighten(color, 0.75), newest, newest + 1);
   };
 }
 
@@ -385,7 +440,7 @@ function endOfMonth(year, month) {
 // ---------------------------------------------------------------------------
 // Working in the background
 //
-// Drawing old days takes a lot of work: one day is about 5000 ink spots, and
+// Drawing old days takes a lot of work: one day is 86400 ink spots (one a second), and
 // the year view needs every day of the year. Doing it all at once freezes the
 // browser (and on a Raspberry Pi it can crash it). So old days are drawn in
 // the background, a little at a time, one job after another. The clock keeps
@@ -441,13 +496,18 @@ function pictureVersion() {
     SWATCH_SCALE,
     MONTH_SWATCH_SCALE,
     dayColors,
+    MINUTE_SIZE,
+    EDGE_PADDING,
+    FORMATIONS,
+    FROM_SEAM,
     inkBlob,
-    drawInkBlob,
+    traceInkBlob,
     nextPoint,
     grow,
-    makeLayer,
-    drawSpots,
-    makeDayLayers,
+    hourSeed,
+    hourPlan,
+    minuteSpots,
+    drawMinutes,
     drawFinishedDay,
     makeDaySwatch,
     makeMonthSwatch,
@@ -519,39 +579,27 @@ const store = (() => {
 // ---------------------------------------------------------------------------
 // Finished days and months
 
-// One big canvas that is reused for drawing every finished day full size,
-// before it is shrunk to a swatch.
-let scratch = null;
-
-// Draws a whole finished day, full size, a few blocks at a time.
-async function drawFinishedDay(ctx, year, month, day, width, height) {
-  const t = endOfDay(year, month, day);
-  for (const layer of makeDayLayers(width, height)) {
-    const blocks = layer.blocksAt(t);
-    for (let b = 0; b < blocks.length; b++) {
-      const positions = blocks[b].positions;
-      drawSpots(ctx, positions, layer.options.color(t, b), 1, positions.length);
-      await breathe();
-    }
+// Draws a whole finished day, an hour at a time.
+async function drawFinishedDay(ctx, year, month, day, width, height, rough) {
+  const dayOfYear = dayOfYearOf(year, month, day);
+  const color = colorForDate(year, month, day);
+  for (let hour = 0; hour < 24; hour++) {
+    drawMinutes(ctx, year, dayOfYear, color, hour * 60, hour * 60 + 60, width, height, rough);
+    await breathe();
   }
 }
 
-// A finished day, drawn full size and shrunk. Its spot on the canvas is
-// seeded by the date, so the swatch stays where it is on every redraw and
+// A finished day, drawn straight into its shrunk size. Its spot on the canvas
+// is seeded by the date, so the swatch stays where it is on every redraw and
 // every reload.
 async function makeDaySwatch(year, month, day, width, height) {
-  if (!scratch || scratch.width !== width || scratch.height !== height) {
-    scratch = makeCanvas(width, height);
-  }
-  const full = scratch.getContext("2d");
-  full.clearRect(0, 0, width, height);
-  await drawFinishedDay(full, year, month, day, width, height);
-
   const small = makeCanvas(
     Math.round(width * SWATCH_SCALE),
     Math.round(height * SWATCH_SCALE),
   );
-  small.getContext("2d").drawImage(scratch, 0, 0, small.width, small.height);
+  const ctx = small.getContext("2d");
+  ctx.scale(small.width / width, small.height / height);
+  await drawFinishedDay(ctx, year, month, day, width, height, true);
   return small;
 }
 
@@ -610,7 +658,7 @@ async function makeMonthSwatch(year, month, width, height) {
     ctx.drawImage(image, spot.x, spot.y);
     letGo(image);
   }
-  await drawFinishedDay(ctx, year, month, end.dayOfMonth, width, height);
+  await drawFinishedDay(ctx, year, month, end.dayOfMonth, width, height, false);
 
   const small = makeCanvas(
     Math.round(width * MONTH_SWATCH_SCALE),
