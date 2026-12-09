@@ -198,10 +198,15 @@ const MONTH_VIEW_DAYS = 31;
 // The size of the square one minute blob grows in.
 const MINUTE_SIZE = 32;
 
-// How far a minute blob stays from the top, bottom and left edge of the
-// canvas. On the right (the seam) blobs may run off the edge, so the ink joins
+// How far a minute blob stays from the edges of the canvas. Only formations
+// that start at the seam (the right edge) may run off it, so their ink joins
 // the other screen.
 const EDGE_PADDING = 10;
+
+// How far ink that starts at the seam can run past the right edge, in
+// pixels. The swatches of finished days keep this much extra room, so that
+// ink is not cut off in them.
+const SEAM_OVERFLOW = MINUTE_SIZE / 2;
 
 // The three formations an hour can take, and how often each is picked.
 // Here each one is equally likely.
@@ -226,7 +231,6 @@ function hourPlan(year, dayOfYear, hour, width, height) {
   const half = MINUTE_SIZE / 2;
   // Where the middle of a minute blob may be.
   const minX = half + EDGE_PADDING;
-  const maxX = width - MINUTE_SIZE * 0.05; // past the seam a little
   const minY = half + EDGE_PADDING;
   const maxY = height - half - EDGE_PADDING;
   // Folds a point that went outside back in, like a bounce.
@@ -234,6 +238,11 @@ function hourPlan(year, dayOfYear, hour, width, height) {
 
   const formation = FORMATIONS[Math.floor(random() * FORMATIONS.length)];
   const fromSeam = formation !== "splatter" && random() < FROM_SEAM;
+  // Only formations that start at the seam may run off it (into the other
+  // screen). Every other formation stays wholly inside the canvas.
+  const maxX = fromSeam
+    ? width - MINUTE_SIZE * 0.05
+    : width - half - EDGE_PADDING;
   const start = {
     x: fromSeam ? maxX : minX + random() * (maxX - minX),
     y: minY + random() * (maxY - minY),
@@ -500,6 +509,7 @@ function pictureVersion() {
     EDGE_PADDING,
     FORMATIONS,
     FROM_SEAM,
+    SEAM_OVERFLOW,
     inkBlob,
     traceInkBlob,
     nextPoint,
@@ -510,6 +520,7 @@ function pictureVersion() {
     drawMinutes,
     drawFinishedDay,
     makeDaySwatch,
+    daySwatchSpot,
     makeMonthSwatch,
   ].join("|");
   let hash = 0;
@@ -592,20 +603,23 @@ async function drawFinishedDay(ctx, year, month, day, width, height, rough) {
 // A finished day, drawn straight into its shrunk size. Its spot on the canvas
 // is seeded by the date, so the swatch stays where it is on every redraw and
 // every reload.
+// The swatch is a little wider than the canvas (SEAM_OVERFLOW), so ink that
+// ran off the seam is kept in it instead of being cut off with a straight
+// edge.
 async function makeDaySwatch(year, month, day, width, height) {
   const small = makeCanvas(
-    Math.round(width * SWATCH_SCALE),
+    Math.round((width + SEAM_OVERFLOW) * SWATCH_SCALE),
     Math.round(height * SWATCH_SCALE),
   );
   const ctx = small.getContext("2d");
-  ctx.scale(small.width / width, small.height / height);
+  ctx.scale(small.width / (width + SEAM_OVERFLOW), small.height / height);
   await drawFinishedDay(ctx, year, month, day, width, height, true);
   return small;
 }
 
 function daySwatchSpot(year, month, day, width, height) {
   const random = mulberry32(year * 10000 + (month + 1) * 100 + day);
-  const w = Math.round(width * SWATCH_SCALE);
+  const w = Math.round((width + SEAM_OVERFLOW) * SWATCH_SCALE);
   const h = Math.round(height * SWATCH_SCALE);
   return { x: random() * (width - w), y: random() * (height - h) };
 }
@@ -650,7 +664,8 @@ function forgetOldDays(t) {
 // shrunk to MONTH_SWATCH_SCALE.
 async function makeMonthSwatch(year, month, width, height) {
   const end = endOfMonth(year, month);
-  const full = makeCanvas(width, height);
+  // A little wider than the canvas, like a day swatch (see makeDaySwatch).
+  const full = makeCanvas(width + SEAM_OVERFLOW, height);
   const ctx = full.getContext("2d");
   for (let day = 1; day < end.dayOfMonth; day++) {
     const spot = daySwatchSpot(year, month, day, width, height);
@@ -661,7 +676,7 @@ async function makeMonthSwatch(year, month, width, height) {
   await drawFinishedDay(ctx, year, month, end.dayOfMonth, width, height, false);
 
   const small = makeCanvas(
-    Math.round(width * MONTH_SWATCH_SCALE),
+    Math.round(full.width * MONTH_SWATCH_SCALE),
     Math.round(height * MONTH_SWATCH_SCALE),
   );
   small.getContext("2d").drawImage(full, 0, 0, small.width, small.height);
@@ -681,7 +696,7 @@ async function monthSwatch(year, month, width, height) {
 
 function monthSwatchSpot(year, month, width, height) {
   const random = mulberry32(year * 100 + month + 5000000);
-  const w = Math.round(width * MONTH_SWATCH_SCALE);
+  const w = Math.round((width + SEAM_OVERFLOW) * MONTH_SWATCH_SCALE);
   const h = Math.round(height * MONTH_SWATCH_SCALE);
   return { x: random() * (width - w), y: random() * (height - h) };
 }
