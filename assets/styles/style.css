@@ -26,6 +26,7 @@ body {
   top: 0;
   height: 100dvh;
   min-width: 50ch;
+  max-width: fit-content;
   padding: 0.5rem;
   flex: 1;
 
@@ -36,57 +37,36 @@ body {
     "DRKM" 1;
 }
 
-.main {
-  flex: 3;
+#canvas {
+  outline: 1px solid red;
+}
+
+.mirror {
+  transform: scaleX(-1);
+}
+
+.menu {
+  min-height: 100dvh;
+  width: 100vw;
 
   display: flex;
-  flex-flow: column;
+  justify-content: center;
+  align-items: center;
+  gap: 1rem;
 }
 
-.header {
-  position: relative;
-  width: 100%;
-
-  display: flex;
-  background-color: rgb(0, 0, 255);
+.menu button,
+.back {
+  padding: 0.75rem 1.5rem;
+  border: 1px solid black;
+  cursor: pointer;
 }
 
-.header div {
-  position: relative;
-  padding: 0.5rem;
-  background-color: rgb(0, 255, 0);
+.back {
+  display: block;
+  margin: 0.5rem;
 }
 
-.header div:nth-child(2) {
-  background-color: cyan;
-}
-
-.header div:nth-child(3) {
-  background-color: magenta;
-}
-
-.header div:nth-child(4) {
-  background-color: yellow;
-}
-
-.content {
-  position: relative;
-  flex: 1;
-
-  display: flex;
-  flex-flow: column;
-}
-
-.content div {
-  position: relative;
-  padding: 0.5rem;
-  background-color: lightpink;
-}
-
-.content div:nth-child(2) {
-  background-color: lightgreen;
-}
-
-.content div:nth-child(3) {
-  background-color: lightsalmon;
+[hidden] {
+  display: none !important;
 }

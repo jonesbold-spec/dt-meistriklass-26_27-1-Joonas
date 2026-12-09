@@ -83,7 +83,7 @@ const TIME = (() => {
     return dayNames[day];
   }
 
-  const listeners = { second: [], minute: [], hour: [], day: [] };
+  const listeners = { second: [], minute: [], hour: [], day: [], month: [] };
 
   function build(d) {
     return Object.freeze({
@@ -145,6 +145,8 @@ const TIME = (() => {
     if (t.hour !== last.hour || t.dayOfYear !== last.dayOfYear)
       listeners.hour.forEach((fn) => fn(t));
     if (t.dayOfYear !== last.dayOfYear || t.year !== last.year)
+      listeners.day.forEach((fn) => fn(t));
+    if (t.month !== last.month || t.year !== last.year)
       listeners.day.forEach((fn) => fn(t));
     last = t;
   }, 250);
