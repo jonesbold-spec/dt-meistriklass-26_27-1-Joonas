@@ -30,8 +30,8 @@ body {
   padding: 0.5rem;
   flex: 1;
 
-  background-color: black;
-  color: white;
+  background-color: rgb(233, 220, 192);
+  color: rgb(233, 220, 192);
   font-variation-settings:
     "MONO" 100,
     "DRKM" 1;
@@ -39,6 +39,7 @@ body {
 
 #canvas {
   outline: 1px solid red;
+  background-color: rgb(233, 220, 192)
 }
 
 .mirror {

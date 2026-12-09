@@ -209,9 +209,12 @@ function makeLayer(options, width, height) {
         const isCurrentBlock = b === blocks.length - 1;
         for (let i = 1; i < positions.length; i++) {
           const isCurrentStep = isCurrentBlock && i === positions.length - 1;
-          ctx.fillStyle = randomizeColor(main, 100, colorRandom);
+          
+          const variationAmount = 10;
+
+          ctx.fillStyle = randomizeColor(main, variationAmount, colorRandom);
           if (isCurrentBlock)
-            ctx.fillStyle = randomizeColor(blockHighlight, 100, colorRandom);
+            ctx.fillStyle = randomizeColor(blockHighlight, variationAmount, colorRandom);
           if (isCurrentStep) ctx.fillStyle = stepHighlight;
           drawInkBlob(ctx, positions[i].blob);
         }
@@ -274,9 +277,9 @@ function paintCanvas(canvas, time) {
         padding: 10,
         radius: [blockSize * 0.15, blockSize * 0.025],
         color: {
-          main: "rgb(255,0,0)",
-          blockHighlight: "rgb(255,128,128)",
-          stepHighlight: "rgb(255,200,200)",
+         main: "rgb(41,124,132)",
+          blockHighlight: "rgb(98, 172, 179)",
+          stepHighlight: "rgb(185, 219, 222)",
         },
       },
       width,
@@ -294,9 +297,9 @@ function paintCanvas(canvas, time) {
         padding: 10,
         radius: [blockSize * 0.15, blockSize * 0.025],
         color: {
-          main: "rgb(0,0,255)",
-          blockHighlight: "rgb(128,128,255)",
-          stepHighlight: "rgb(200,200,255)",
+          main: "rgb(169, 81, 54)",
+          blockHighlight: "rgb(205, 136, 117)",
+          stepHighlight: "rgb(221, 191, 182)",
         },
       },
       width,
@@ -314,9 +317,9 @@ function paintCanvas(canvas, time) {
         padding: 10,
         radius: [blockSize * 0.15, blockSize * 0.025],
         color: {
-          main: "rgb(0,255,0)",
-          blockHighlight: "rgb(128,255,128)",
-          stepHighlight: "rgb(200,255,200)",
+          main: "rgb(106, 120, 85)",
+          blockHighlight: "rgb(149, 165, 124)",
+          stepHighlight: "rgb(208, 218, 193)",
         },
       },
       width,
