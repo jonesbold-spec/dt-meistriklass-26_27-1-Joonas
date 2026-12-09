@@ -1,3 +1,10 @@
+const COLORS = [
+  "#064B52", "#988A6F", "#CAB8A0", "#A64815",
+  "#424E28", "#C96E37", "#D9B869", "#6B5422",
+  "#6A7855", "#CEAE7B", "#845635", "#8A695A",
+  "#3E1F1A", "#BC4E2B", "#B6BDAD", "#297C84",
+];
+
 // This file draws ink on the canvas. The ink follows the clock.
 //
 // You will mostly work in paintCanvas, at the bottom of this file.
@@ -121,6 +128,7 @@ function makeLayer(options, width, height) {
   let blocks = [];
   let mark = null;
   let random = null;
+  let colorSeed = 0;
 
   return {
     // Update the blocks for this moment in time.
@@ -129,7 +137,8 @@ function makeLayer(options, width, height) {
       if (options.reset(t) !== mark) {
         blocks = [];
         mark = options.reset(t);
-        random = mulberry32(options.seed(t));
+        colorSeed = options.seed(t);
+        random = mulberry32(colorSeed);
       }
       const count = options.count(t);
       const minX = options.padding;
@@ -194,13 +203,15 @@ function makeLayer(options, width, height) {
     // Paint the blocks. The newest block and its newest spot get highlight colors.
     draw(ctx) {
       const { main, blockHighlight, stepHighlight } = options.color;
+      const colorRandom = mulberry32(colorSeed);
       for (let b = 0; b < blocks.length; b++) {
         const positions = blocks[b].positions;
         const isCurrentBlock = b === blocks.length - 1;
         for (let i = 1; i < positions.length; i++) {
           const isCurrentStep = isCurrentBlock && i === positions.length - 1;
-          ctx.fillStyle = main;
-          if (isCurrentBlock) ctx.fillStyle = blockHighlight;
+          ctx.fillStyle = randomizeColor(main, 100, colorRandom);
+          if (isCurrentBlock)
+            ctx.fillStyle = randomizeColor(blockHighlight, 100, colorRandom);
           if (isCurrentStep) ctx.fillStyle = stepHighlight;
           drawInkBlob(ctx, positions[i].blob);
         }
@@ -209,6 +220,17 @@ function makeLayer(options, width, height) {
   };
 }
 
+function randomizeColor(rgb, variationAmount, random) {
+  const colors = rgb.match(/\d+/g).map((part) => {
+    const color = Number(part);
+    const amount = random() * variationAmount;
+    let next = color + (random() < 0.5 ? amount : -amount);
+    if (next > 255) next = color - amount;
+    if (next < 0) next = color + amount;
+    return Math.min(255, Math.max(0, next));
+  });
+  return `rgb(${colors.join(",")})`;
+}
 // This is the part to edit.
 //
 // t is the current time. Values you can use:
