@@ -166,24 +166,47 @@ function grow(positions, x0, y0, size, count, radius, random) {
 }
 
 // One layer is a chain of blocks. Each block is a square full of ink spots.
-// The layer is rebuilt from its seed every second, so reloading the page
-// shows the same picture.
+// The blocks come from the layer's seed, so reloading the page shows the same
+// picture.
+//
+// To save work, each block is built only once and remembered until the seed
+// changes. Every block is built full right away. While a block is the newest
+// one, only its first step(t) spots are drawn. That gives exactly the same
+// spots as building it bit by bit, because the random numbers come out in the
+// same order.
 function makeLayer(options, width, height) {
+  const min = options.padding;
+  const maxX = Math.max(min, width - options.size - options.padding);
+  const maxY = Math.max(min, height - options.size - options.padding);
+  const distance = options.size * 0.75;
+
+  let seed = null;
+  let random = null;
   let blocks = [];
 
   return {
-    sync(t) {
-      const random = mulberry32(options.seed(t));
-      const count = options.count(t);
-      const min = options.padding;
-      const maxX = Math.max(min, width - options.size - options.padding);
-      const maxY = Math.max(min, height - options.size - options.padding);
-      const distance = options.size * 0.75;
+    options,
 
-      blocks = [];
+    // The blocks at time t. Builds the ones that are missing.
+    blocksAt(t) {
+      const nextSeed = options.seed(t);
+      if (nextSeed !== seed) {
+        seed = nextSeed;
+        random = mulberry32(seed);
+        blocks = [];
+      }
+      const count = options.count(t);
       while (blocks.length < count) {
         const at = blocks.length
-          ? nextPoint(blocks[blocks.length - 1], min, min, maxX, maxY, distance, random)
+          ? nextPoint(
+              blocks[blocks.length - 1],
+              min,
+              min,
+              maxX,
+              maxY,
+              distance,
+              random,
+            )
           : { x: maxX, y: min + random() * (maxY - min), angle: -Math.PI / 2 };
         const positions = [
           {
@@ -192,31 +215,48 @@ function makeLayer(options, width, height) {
             angle: -Math.PI / 2,
           },
         ];
-        // Finished blocks are full. The newest one only grows to `step`.
-        const isNewest = blocks.length === count - 1;
-        const spots = isNewest ? options.step(t) : options.full;
-        grow(positions, at.x, at.y, options.size, spots, options.radius, random);
+        grow(
+          positions,
+          at.x,
+          at.y,
+          options.size,
+          options.full,
+          options.radius,
+          random,
+        );
         blocks.push({ x: at.x, y: at.y, angle: at.angle, positions });
       }
+      return blocks.slice(0, count);
     },
 
-    // The newest block is lighter, and its newest spot is lighter still.
-    // Each block gets its colour from options.color(t, blockIndex).
-    draw(ctx, t, live) {
-      for (let b = 0; b < blocks.length; b++) {
-        const color = options.color(t, b);
-        const positions = blocks[b].positions;
-        const isCurrentBlock = live && b === blocks.length - 1;
-        for (let i = 1; i < positions.length; i++) {
-          const isCurrentStep = isCurrentBlock && i === positions.length - 1;
-          ctx.fillStyle = color;
-          if (isCurrentBlock) ctx.fillStyle = lighten(color, 0.4);
-          if (isCurrentStep) ctx.fillStyle = lighten(color, 0.75);
-          drawInkBlob(ctx, positions[i].blob);
-        }
-      }
+    // Which seed the blocks of time t come from.
+    seedAt(t) {
+      return options.seed(t);
     },
   };
+}
+
+// Draws the spots of one block, from spot `from` up to (not including) `to`.
+// The first point of a block is only the starting place, so `from` is at
+// least 1.
+function drawSpots(ctx, positions, color, from, to) {
+  ctx.fillStyle = color;
+  for (let i = Math.max(1, from); i < Math.min(to, positions.length); i++) {
+    drawInkBlob(ctx, positions[i].blob);
+  }
+}
+
+// Draws the newest block of a layer: only step(t) spots of it.
+// When live, the block is lighter and its newest spot is lighter still.
+function drawNewestBlock(ctx, layer, block, t, b, live) {
+  const color = layer.options.color(t, b);
+  const step = Math.min(layer.options.step(t), block.positions.length);
+  if (!live) {
+    drawSpots(ctx, block.positions, color, 1, step);
+    return;
+  }
+  drawSpots(ctx, block.positions, lighten(color, 0.4), 1, step - 1);
+  drawSpots(ctx, block.positions, lighten(color, 0.75), step - 1, step);
 }
 
 // A finished day is shrunk to this fraction of the canvas (0.25 = 25%).
@@ -265,11 +305,54 @@ function makeDayLayers(width, height) {
   ];
 }
 
-function drawDay(ctx, layers, t, live) {
-  for (const layer of layers) {
-    layer.sync(t);
-    layer.draw(ctx, t, live);
-  }
+function makeCanvas(width, height) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
+// Lets go of a canvas's memory right away instead of waiting for the browser
+// to notice it is not used any more. Matters on a small computer like a Pi.
+function freeCanvas(canvas) {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+// Draws today, live, every second.
+// The finished blocks of each layer are drawn once into their own picture and
+// kept. Every second only that picture and the newest block are drawn, instead
+// of every spot of the day.
+function makeTodayPainter(width, height) {
+  const parts = makeDayLayers(width, height).map((layer) => ({
+    layer,
+    done: makeCanvas(width, height), // the finished blocks
+    seed: null, // which seed `done` was drawn from
+    drawn: 0, // how many finished blocks are in `done`
+  }));
+
+  return function (ctx, t, live) {
+    for (const part of parts) {
+      const { layer } = part;
+      const blocks = layer.blocksAt(t);
+      const finished = blocks.length - 1;
+      const doneCtx = part.done.getContext("2d");
+
+      if (part.seed !== layer.seedAt(t) || part.drawn > finished) {
+        doneCtx.clearRect(0, 0, width, height);
+        part.seed = layer.seedAt(t);
+        part.drawn = 0;
+      }
+      for (; part.drawn < finished; part.drawn++) {
+        const block = blocks[part.drawn];
+        const color = layer.options.color(t, part.drawn);
+        drawSpots(doneCtx, block.positions, color, 1, block.positions.length);
+      }
+
+      ctx.drawImage(part.done, 0, 0);
+      drawNewestBlock(ctx, layer, blocks[finished], t, finished, live);
+    }
+  };
 }
 
 // The last second of a day: how its finished picture looks.
@@ -282,74 +365,6 @@ function endOfDay(year, month, day) {
     hour: 23,
     minute: 59,
     second: 59,
-  };
-}
-
-// A finished day, drawn once at full size, shrunk, and remembered together
-// with its random spot on the canvas. The spot is seeded by the date, so the
-// swatch stays where it is on every redraw and every reload.
-const swatches = {};
-function daySwatch(year, month, day, width, height) {
-  const key = `${year}-${month}-${day}-${width}x${height}`;
-  if (!swatches[key]) {
-    const full = document.createElement("canvas");
-    full.width = width;
-    full.height = height;
-    drawDay(
-      full.getContext("2d"),
-      makeDayLayers(width, height),
-      endOfDay(year, month, day),
-      false,
-    );
-
-    const small = document.createElement("canvas");
-    small.width = Math.round(width * SWATCH_SCALE);
-    small.height = Math.round(height * SWATCH_SCALE);
-    small.getContext("2d").drawImage(full, 0, 0, small.width, small.height);
-
-    const random = mulberry32(year * 10000 + (month + 1) * 100 + day);
-    swatches[key] = {
-      canvas: small,
-      x: random() * (width - small.width),
-      y: random() * (height - small.height),
-    };
-  }
-  return swatches[key];
-}
-
-// Makes a function that draws a picture of finished days plus today on a
-// canvas. Finished days are small swatches placed randomly. Today is drawn
-// full size on top.
-// rolling = true keeps the last MONTH_VIEW_DAYS days, even from the month
-// before (the month view). rolling = false keeps only the days of this
-// calendar month (used for the year view and for finished months).
-function makeMonthPainter(canvas, rolling = false) {
-  const { width, height } = canvas;
-  const ctx = canvas.getContext("2d");
-  const layers = makeDayLayers(width, height);
-
-  function drawSwatch(year, month, day) {
-    const swatch = daySwatch(year, month, day, width, height);
-    ctx.drawImage(swatch.canvas, swatch.x, swatch.y);
-  }
-
-  // live = true highlights the newest ink.
-  // dayOpacity is how solid the finished days are. Today is always solid.
-  return function (t, live, dayOpacity = 1) {
-    ctx.clearRect(0, 0, width, height);
-    ctx.globalAlpha = dayOpacity;
-    if (rolling) {
-      for (let ago = MONTH_VIEW_DAYS; ago >= 1; ago--) {
-        const d = new Date(Date.UTC(t.year, t.month, t.dayOfMonth - ago));
-        drawSwatch(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-      }
-    } else {
-      for (let day = 1; day < t.dayOfMonth; day++) {
-        drawSwatch(t.year, t.month, day);
-      }
-    }
-    ctx.globalAlpha = 1;
-    drawDay(ctx, layers, t, live);
   };
 }
 
@@ -367,80 +382,402 @@ function endOfMonth(year, month) {
   };
 }
 
-function copyCanvas(source) {
-  const canvas = document.createElement("canvas");
-  canvas.width = source.width;
-  canvas.height = source.height;
-  return canvas;
+// ---------------------------------------------------------------------------
+// Working in the background
+//
+// Drawing old days takes a lot of work: one day is about 5000 ink spots, and
+// the year view needs every day of the year. Doing it all at once freezes the
+// browser (and on a Raspberry Pi it can crash it). So old days are drawn in
+// the background, a little at a time, one job after another. The clock keeps
+// ticking in between, and the old days appear as they get done.
+
+// How long (in milliseconds) background work may run before it lets the
+// clock tick again.
+const WORK_SLICE = 20;
+
+let sliceStart = performance.now();
+let jobs = Promise.resolve();
+let jobsWaiting = 0;
+window.inkBusy = false; // true while old days are still being drawn
+
+// Lets the browser breathe if the current slice of work is used up.
+async function breathe() {
+  if (performance.now() - sliceStart < WORK_SLICE) return;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  sliceStart = performance.now();
+}
+
+// Runs a job after the jobs before it are done, so two jobs never draw at the
+// same time.
+function inBackground(job) {
+  jobsWaiting++;
+  window.inkBusy = true;
+  const done = jobs.then(async () => {
+    sliceStart = performance.now();
+    try {
+      return await job();
+    } finally {
+      jobsWaiting--;
+      window.inkBusy = jobsWaiting > 0;
+    }
+  });
+  jobs = done.catch((error) => console.error(error));
+  return done;
+}
+
+// ---------------------------------------------------------------------------
+// Remembering finished pictures between visits
+//
+// A finished day or month never changes, so its picture is saved in the
+// browser (IndexedDB). The next time the page opens, it is loaded instead of
+// drawn again. If the code that draws the ink changes, the saved pictures no
+// longer match it, so they are thrown away (see pictureVersion).
+
+// A short fingerprint of everything that decides how a finished picture looks.
+// Change any of it and the old saved pictures are not used.
+function pictureVersion() {
+  const text = [
+    COLORS,
+    SWATCH_SCALE,
+    MONTH_SWATCH_SCALE,
+    dayColors,
+    inkBlob,
+    drawInkBlob,
+    nextPoint,
+    grow,
+    makeLayer,
+    drawSpots,
+    makeDayLayers,
+    drawFinishedDay,
+    makeDaySwatch,
+    makeMonthSwatch,
+  ].join("|");
+  let hash = 0;
+  for (let i = 0; i < text.length; i++)
+    hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
+  return (hash >>> 0).toString(36);
+}
+
+const store = (() => {
+  let db = null;
+  const opened = new Promise((resolve) => {
+    try {
+      const request = indexedDB.open("ink-clock", 1);
+      request.onupgradeneeded = () =>
+        request.result.createObjectStore("pictures");
+      request.onsuccess = () => {
+        db = request.result;
+        resolve();
+      };
+      request.onerror = () => resolve();
+    } catch {
+      resolve(); // no storage (for example in some previews): draw every time
+    }
+  });
+
+  function ask(mode, action) {
+    return opened.then(
+      () =>
+        new Promise((resolve) => {
+          if (!db) return resolve(null);
+          try {
+            const request = action(
+              db.transaction("pictures", mode).objectStore("pictures"),
+            );
+            request.onsuccess = () => resolve(request.result ?? null);
+            request.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        }),
+    );
+  }
+
+  let version = null;
+  const keyFor = (name) => `${(version ??= pictureVersion())}/${name}`;
+
+  return {
+    // Gives back the saved picture as an image, or null.
+    async load(name) {
+      const blob = await ask("readonly", (s) => s.get(keyFor(name)));
+      if (!blob) return null;
+      try {
+        return await createImageBitmap(blob);
+      } catch {
+        return null;
+      }
+    },
+    save(name, canvas) {
+      if (!db) return;
+      canvas.toBlob(
+        (blob) => blob && ask("readwrite", (s) => s.put(blob, keyFor(name))),
+      );
+    },
+  };
+})();
+
+// ---------------------------------------------------------------------------
+// Finished days and months
+
+// One big canvas that is reused for drawing every finished day full size,
+// before it is shrunk to a swatch.
+let scratch = null;
+
+// Draws a whole finished day, full size, a few blocks at a time.
+async function drawFinishedDay(ctx, year, month, day, width, height) {
+  const t = endOfDay(year, month, day);
+  for (const layer of makeDayLayers(width, height)) {
+    const blocks = layer.blocksAt(t);
+    for (let b = 0; b < blocks.length; b++) {
+      const positions = blocks[b].positions;
+      drawSpots(ctx, positions, layer.options.color(t, b), 1, positions.length);
+      await breathe();
+    }
+  }
+}
+
+// A finished day, drawn full size and shrunk. Its spot on the canvas is
+// seeded by the date, so the swatch stays where it is on every redraw and
+// every reload.
+async function makeDaySwatch(year, month, day, width, height) {
+  if (!scratch || scratch.width !== width || scratch.height !== height) {
+    scratch = makeCanvas(width, height);
+  }
+  const full = scratch.getContext("2d");
+  full.clearRect(0, 0, width, height);
+  await drawFinishedDay(full, year, month, day, width, height);
+
+  const small = makeCanvas(
+    Math.round(width * SWATCH_SCALE),
+    Math.round(height * SWATCH_SCALE),
+  );
+  small.getContext("2d").drawImage(scratch, 0, 0, small.width, small.height);
+  return small;
+}
+
+function daySwatchSpot(year, month, day, width, height) {
+  const random = mulberry32(year * 10000 + (month + 1) * 100 + day);
+  const w = Math.round(width * SWATCH_SCALE);
+  const h = Math.round(height * SWATCH_SCALE);
+  return { x: random() * (width - w), y: random() * (height - h) };
+}
+
+// Day swatches kept in memory. Only the last few weeks are kept (see
+// forgetOldDays), the rest is loaded from storage when needed.
+const daySwatches = new Map();
+
+// keep = true remembers the swatch in memory (for the days of the month view).
+async function daySwatch(year, month, day, width, height, keep) {
+  const name = `day/${year}-${month}-${day}/${width}x${height}`;
+  if (daySwatches.has(name)) return daySwatches.get(name).image;
+
+  let image = await store.load(name);
+  if (!image) {
+    image = await makeDaySwatch(year, month, day, width, height);
+    store.save(name, image);
+  }
+  if (keep) daySwatches.set(name, { image, date: Date.UTC(year, month, day) });
+  return image;
+}
+
+// Lets go of a swatch's memory, unless it is kept for the month view.
+function letGo(image) {
+  for (const swatch of daySwatches.values()) if (swatch.image === image) return;
+  if (image.close) image.close();
+  else freeCanvas(image);
+}
+
+// Lets go of the day swatches that are no longer in the month view.
+function forgetOldDays(t) {
+  const oldest = Date.UTC(t.year, t.month, t.dayOfMonth - MONTH_VIEW_DAYS - 1);
+  for (const [name, swatch] of daySwatches) {
+    if (swatch.date < oldest) {
+      daySwatches.delete(name);
+      letGo(swatch.image);
+    }
+  }
+}
+
+// A finished month: its day swatches with its last day full size on top,
+// shrunk to MONTH_SWATCH_SCALE.
+async function makeMonthSwatch(year, month, width, height) {
+  const end = endOfMonth(year, month);
+  const full = makeCanvas(width, height);
+  const ctx = full.getContext("2d");
+  for (let day = 1; day < end.dayOfMonth; day++) {
+    const spot = daySwatchSpot(year, month, day, width, height);
+    const image = await daySwatch(year, month, day, width, height, false);
+    ctx.drawImage(image, spot.x, spot.y);
+    letGo(image);
+  }
+  await drawFinishedDay(ctx, year, month, end.dayOfMonth, width, height);
+
+  const small = makeCanvas(
+    Math.round(width * MONTH_SWATCH_SCALE),
+    Math.round(height * MONTH_SWATCH_SCALE),
+  );
+  small.getContext("2d").drawImage(full, 0, 0, small.width, small.height);
+  freeCanvas(full);
+  return small;
+}
+
+async function monthSwatch(year, month, width, height) {
+  const name = `month/${year}-${month}/${width}x${height}`;
+  let image = await store.load(name);
+  if (!image) {
+    image = await makeMonthSwatch(year, month, width, height);
+    store.save(name, image);
+  }
+  return image;
+}
+
+function monthSwatchSpot(year, month, width, height) {
+  const random = mulberry32(year * 100 + month + 5000000);
+  const w = Math.round(width * MONTH_SWATCH_SCALE);
+  const h = Math.round(height * MONTH_SWATCH_SCALE);
+  return { x: random() * (width - w), y: random() * (height - h) };
+}
+
+// ---------------------------------------------------------------------------
+// Backgrounds
+//
+// Everything behind today is one picture that only changes once a day (or
+// once a month), so it is drawn once and reused every second.
+
+// Makes a background picture that is rebuilt in the background whenever its
+// key changes. `build(ctx, t, stillWanted)` draws it. `whenDone` is called
+// once a new picture is ready.
+function makeBackground(width, height, keyOf, build, whenDone) {
+  let canvas = null;
+  let key = null;
+
+  return {
+    // The picture for time t, or the one being built for it.
+    at(t) {
+      const wanted = keyOf(t);
+      if (wanted !== key) {
+        key = wanted;
+        const next = makeCanvas(width, height);
+        // Until the new one is done, keep showing the old one. The very
+        // first time there is no old one, so it is shown while it grows.
+        canvas = canvas || next;
+        // If the date moved on in the meantime, this one is not needed.
+        const dropUnlessShown = () => {
+          if (canvas !== next) freeCanvas(next);
+        };
+        inBackground(async () => {
+          if (key !== wanted) return dropUnlessShown();
+          await build(next.getContext("2d"), t, () => key === wanted);
+          if (key !== wanted) return dropUnlessShown();
+          if (canvas !== next) freeCanvas(canvas);
+          canvas = next;
+          whenDone();
+        });
+      }
+      return canvas;
+    },
+  };
+}
+
+// The finished days behind today. rolling = true keeps the last
+// MONTH_VIEW_DAYS days, even from the month before (the month view).
+// rolling = false keeps only the days of this calendar month (the year view).
+function makeDaysBackground(width, height, rolling, dayOpacity, whenDone) {
+  return makeBackground(
+    width,
+    height,
+    (t) => `${t.year}-${t.month}-${t.dayOfMonth}`,
+    async (ctx, t, stillWanted) => {
+      const days = [];
+      if (rolling) {
+        for (let ago = MONTH_VIEW_DAYS; ago >= 1; ago--) {
+          const d = new Date(Date.UTC(t.year, t.month, t.dayOfMonth - ago));
+          days.push([d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()]);
+        }
+      } else {
+        for (let day = 1; day < t.dayOfMonth; day++)
+          days.push([t.year, t.month, day]);
+      }
+      ctx.globalAlpha = dayOpacity;
+      for (const [year, month, day] of days) {
+        if (!stillWanted()) return;
+        const image = await daySwatch(year, month, day, width, height, true);
+        const spot = daySwatchSpot(year, month, day, width, height);
+        ctx.drawImage(image, spot.x, spot.y);
+      }
+      ctx.globalAlpha = 1;
+      forgetOldDays(t);
+    },
+    whenDone,
+  );
+}
+
+// The earlier months of this year, as see-through swatches (the year view).
+function makeMonthsBackground(width, height, whenDone) {
+  return makeBackground(
+    width,
+    height,
+    (t) => `${t.year}-${t.month}`,
+    async (ctx, t, stillWanted) => {
+      ctx.globalAlpha = YEAR_OPACITY;
+      for (let month = 0; month < t.month; month++) {
+        if (!stillWanted()) return;
+        const image = await monthSwatch(t.year, month, width, height);
+        const spot = monthSwatchSpot(t.year, month, width, height);
+        ctx.drawImage(image, spot.x, spot.y);
+        letGo(image);
+      }
+      ctx.globalAlpha = 1;
+    },
+    whenDone,
+  );
 }
 
 function startClock(canvas, time) {
+  const { width, height } = canvas;
   const ctx = canvas.getContext("2d");
-  const current = copyCanvas(canvas);
-  const paintRolling = makeMonthPainter(current, true); // month view
-  const paintMonth = makeMonthPainter(current, false); // year view
-  const finished = {}; // finished months, drawn once and remembered
+  const paintToday = makeTodayPainter(width, height);
+
+  // Each background is only made when its view is first opened.
+  let monthDays, yearDays, yearMonths;
 
   const menu = document.getElementById("menu");
   const back = document.getElementById("back");
   // mirror.html has no menu. Add ?view=year to its link to see the year.
-  let view = menu ? null : new URLSearchParams(location.search).get("view") || "month";
+  let view = menu
+    ? null
+    : new URLSearchParams(location.search).get("view") || "month";
 
-  function finishedMonth(year, month) {
-    const key = `${year}-${month}`;
-    if (!finished[key]) {
-      finished[key] = copyCanvas(canvas);
-      makeMonthPainter(finished[key])(endOfMonth(year, month), false);
-    }
-    return finished[key];
-  }
-
-  // A finished month, shrunk and remembered together with its random spot on
-  // the canvas. The spot is seeded by the month, so it never moves.
-  const monthSwatches = {};
-  function monthSwatch(year, month) {
-    const key = `${year}-${month}`;
-    if (!monthSwatches[key]) {
-      const small = document.createElement("canvas");
-      small.width = Math.round(canvas.width * MONTH_SWATCH_SCALE);
-      small.height = Math.round(canvas.height * MONTH_SWATCH_SCALE);
-      small
-        .getContext("2d")
-        .drawImage(finishedMonth(year, month), 0, 0, small.width, small.height);
-
-      const random = mulberry32(year * 100 + month + 5000000);
-      monthSwatches[key] = {
-        canvas: small,
-        x: random() * (canvas.width - small.width),
-        y: random() * (canvas.height - small.height),
-      };
-    }
-    return monthSwatches[key];
-  }
+  // Shows a background as soon as it is ready, without waiting for the next
+  // second.
+  const repaint = () => paint(time.now());
 
   function paint(t) {
     if (!view) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (view === "month") paintRolling(t, true);
-    // Year view: the finished days of this month are a little see-through.
-    else paintMonth(t, true, CURRENT_MONTH_OPACITY);
+    ctx.clearRect(0, 0, width, height);
 
     if (view === "month") {
-      ctx.drawImage(current, 0, 0);
-      return;
+      monthDays ??= makeDaysBackground(width, height, true, 1, repaint);
+      ctx.drawImage(monthDays.at(t), 0, 0);
+    } else {
+      // Year view: earlier months as small see-through swatches underneath.
+      // The finished days of this month are a little see-through. The month
+      // being drawn stays fully solid otherwise. It only turns see-through
+      // later, once it is finished and has become a swatch.
+      // (This month's days are asked for first, so they are drawn first.)
+      yearDays ??= makeDaysBackground(
+        width,
+        height,
+        false,
+        CURRENT_MONTH_OPACITY,
+        repaint,
+      );
+      yearMonths ??= makeMonthsBackground(width, height, repaint);
+      const days = yearDays.at(t);
+      ctx.drawImage(yearMonths.at(t), 0, 0);
+      ctx.drawImage(days, 0, 0);
     }
-
-    // Year view: earlier months as small swatches underneath, the current
-    // month on top.
-    ctx.globalAlpha = YEAR_OPACITY;
-    for (let month = 0; month < t.month; month++) {
-      const swatch = monthSwatch(t.year, month);
-      ctx.drawImage(swatch.canvas, swatch.x, swatch.y);
-    }
-    // The month being drawn stays fully solid. It only turns see-through
-    // later, once it is finished and has become a swatch.
-    ctx.globalAlpha = 1;
-    ctx.drawImage(current, 0, 0);
+    paintToday(ctx, t, true);
   }
 
   function show(nextView) {

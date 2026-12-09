@@ -133,3 +133,14 @@ http://127.0.0.1:5500/?date=2026-12-31&time=23:59&speed=10
 ```
 
 Näites hakkab aeg jooksma 31.12.2026 kell 23:59 kümnekordsel kiirusel.
+
+---
+
+## Tindikell Raspberry Pi peal
+
+Aastavaade vajab kõiki aasta päevi (üks päev on umbes 5000 tindiplekki). Et brauser kinni ei jookseks, käib see nii:
+
+- Valmis päevad ja kuud joonistatakse **taustal, vähehaaval**. Kell tiksub edasi ja vanad päevad ilmuvad, kui need valmis saavad. Esimest korda võib Raspberry Pi peal aastavaade täituda mõne minuti jooksul.
+- Iga sekund joonistatakse ainult uus plekk. Valmis tunnid, minutid ja päevad on juba valmis piltidena meeles.
+- Valmis päevade ja kuude pildid salvestatakse brauserisse (IndexedDB). Järgmine kord lehte avades laetakse need kohe.
+- Kui muudad koodi, mis mõjutab tindi välimust (värvid, plekkide kuju, suurused), visatakse vanad salvestatud pildid ise minema ja joonistatakse uuesti.
