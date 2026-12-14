@@ -232,7 +232,8 @@ function randomizeColor(rgb, variationAmount, random) {
     if (next < 0) next = color + amount;
     return Math.min(255, Math.max(0, next));
   });
-  return `rgb(${colors.join(",")})`;
+  const randomTransparency = random() * 0.6 + 0.1;
+  return `rgb(${colors.join(",")}, ${randomTransparency})`;
 }
 // This is the part to edit.
 //
@@ -264,6 +265,7 @@ function paintCanvas(canvas, time) {
   const { width, height } = canvas;
   const ctx = canvas.getContext("2d");
   const blockSize = 100;
+  const monthSize = blockSize * 1.3;
   const layers = [
     // Minutes. One block per minute of this hour. The newest block grows with the seconds.
     makeLayer(
@@ -313,9 +315,9 @@ function paintCanvas(canvas, time) {
         count: (t) => t.dayOfMonth,
         step: (t) => t.hour,
         full: 60,
-        size: blockSize,
+        size: monthSize,
         padding: 10,
-        radius: [blockSize * 0.15, blockSize * 0.025],
+        radius: [monthSize * 0.15, monthSize * 0.025],
         color: {
           main: "rgb(106, 120, 85)",
           blockHighlight: "rgb(149, 165, 124)",
