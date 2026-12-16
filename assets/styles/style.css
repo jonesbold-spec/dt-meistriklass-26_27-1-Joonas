@@ -45,3 +45,7 @@ body {
 .mirror {
   transform: scaleX(-1);
 }
+
+.main {
+  background: url("../images/paper.jpg") center / cover no-repeat;
+}

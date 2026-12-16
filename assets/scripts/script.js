@@ -210,7 +210,7 @@ function makeLayer(options, width, height) {
         for (let i = 1; i < positions.length; i++) {
           const isCurrentStep = isCurrentBlock && i === positions.length - 1;
           
-          const variationAmount = 10;
+          const variationAmount = 5;
 
           ctx.fillStyle = randomizeColor(main, variationAmount, colorRandom);
           if (isCurrentBlock)
@@ -224,16 +224,16 @@ function makeLayer(options, width, height) {
 }
 
 function randomizeColor(rgb, variationAmount, random) {
-  const colors = rgb.match(/\d+/g).map((part) => {
-    const color = Number(part);
-    const amount = random() * variationAmount;
-    let next = color + (random() < 0.5 ? amount : -amount);
-    if (next > 255) next = color - amount;
-    if (next < 0) next = color + amount;
-    return Math.min(255, Math.max(0, next));
-  });
-  const randomTransparency = random() * 0.6 + 0.1;
-  return `rgb(${colors.join(",")}, ${randomTransparency})`;
+  const parts = rgb.match(/\d+/g).map(Number);
+  // Scale all channels by the same factor: lighter or darker, same hue.
+  // variationAmount 10 means up to 10% lighter or darker.
+  const factor = 1 + ((random() * 2 - 1) * variationAmount) / 20;
+  const colors = parts.slice(0, 3).map((c) =>
+    Math.round(Math.min(255, Math.max(0, c * factor))),
+  );
+  // Was 0.1 to 0.7. Thin dark ink over orange looks green, so keep it thicker.
+  const randomTransparency = random() * 0.65 + 0.1;
+  return `rgba(${colors.join(",")}, ${randomTransparency})`;
 }
 // This is the part to edit.
 //
@@ -265,10 +265,10 @@ function paintCanvas(canvas, time) {
   const { width, height } = canvas;
   const ctx = canvas.getContext("2d");
   const blockSize = 100;
-  const monthSize = blockSize * 1.3;
+  const monthSize = blockSize * 1.4;
   const layers = [
     // Minutes. One block per minute of this hour. The newest block grows with the seconds.
-    makeLayer(
+    makeLayer(   
       {
         reset: (t) => t.hour,
         seed: (t) => Math.floor(t.unix / (t.minute * t.hour)),
@@ -279,9 +279,9 @@ function paintCanvas(canvas, time) {
         padding: 10,
         radius: [blockSize * 0.15, blockSize * 0.025],
         color: {
-         main: "rgb(41,124,132)",
-          blockHighlight: "rgb(98, 172, 179)",
-          stepHighlight: "rgb(185, 219, 222)",
+         main: "rgb(169, 81, 54)",
+          blockHighlight: "rgb(205, 136, 117)",
+          stepHighlight: "rgb(221, 191, 182)",
         },
       },
       width,
@@ -297,11 +297,11 @@ function paintCanvas(canvas, time) {
         full: 60,
         size: blockSize,
         padding: 10,
-        radius: [blockSize * 0.15, blockSize * 0.025],
+        radius: [blockSize * 0.17, blockSize * 0.025],
         color: {
-          main: "rgb(169, 81, 54)",
-          blockHighlight: "rgb(205, 136, 117)",
-          stepHighlight: "rgb(221, 191, 182)",
+          main: "rgb(62, 39, 25)",
+          blockHighlight: "rgb(93, 60, 40)",
+          stepHighlight: "rgb(102, 66, 44)",
         },
       },
       width,
@@ -319,9 +319,9 @@ function paintCanvas(canvas, time) {
         padding: 10,
         radius: [monthSize * 0.15, monthSize * 0.025],
         color: {
-          main: "rgb(106, 120, 85)",
-          blockHighlight: "rgb(149, 165, 124)",
-          stepHighlight: "rgb(208, 218, 193)",
+          main: "rgb(30, 26, 21)",
+          blockHighlight: "rgb(47, 42, 35)",
+          stepHighlight: "rgb(70, 63, 57)",
         },
       },
       width,
