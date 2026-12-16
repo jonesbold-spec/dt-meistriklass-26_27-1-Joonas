@@ -16,9 +16,9 @@ body {
 
 .site {
   position: relative;
-  min-height: 100dvh;
-
+  height: 100vh;
   display: flex;
+  overflow: hidden;
 }
 
 #output {
@@ -38,8 +38,10 @@ body {
 }
 
 #canvas {
-  outline: 1px solid red;
-  background-color: rgba(229, 207, 159, 0.578)
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  background-color: rgba(229, 207, 159, 0.578);
 }
 
 .mirror {
