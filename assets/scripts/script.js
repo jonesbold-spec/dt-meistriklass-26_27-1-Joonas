@@ -299,9 +299,9 @@ function paintCanvas(canvas, time) {
         padding: 10,
         radius: [blockSize * 0.17, blockSize * 0.025],
         color: {
-          main: "rgb(62, 39, 25)",
-          blockHighlight: "rgb(93, 60, 40)",
-          stepHighlight: "rgb(102, 66, 44)",
+          main: "rgb(82, 55, 39)",
+          blockHighlight: "rgb(107, 73, 52)",
+          stepHighlight: "rgb(130, 89, 64)",
         },
       },
       width,
